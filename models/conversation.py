@@ -9,7 +9,7 @@ relationship is the Python-side attribute SQLAlchemy fills in from it.
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import DateTime, ForeignKey, Numeric, String, Text, func
+from sqlalchemy import DateTime, ForeignKey, Numeric, String, Text, func, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from models.base import Base
@@ -19,8 +19,14 @@ class Conversation(Base):
     __tablename__ = "conversation"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    # Both defaults on purpose. default is applied by SQLAlchemy when the ORM
+    # creates the object; server_default is in the table itself, so a row
+    # inserted by anything else - a migration, a fixture, psql - also starts at
+    # zero instead of failing the NOT NULL. Alembic autogenerate does not infer
+    # server_default from a Python default, so leaving it out here leaves the
+    # column without one in the database too.
     cost_total_usd: Mapped[Decimal] = mapped_column(
-        Numeric(14, 8), default=Decimal("0")
+        Numeric(14, 8), default=Decimal("0"), server_default=text("0")
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
@@ -39,9 +45,30 @@ class Conversation(Base):
     def turns(self) -> int:
         return sum(1 for message in self.messages if message.role == "user")
 
-    def as_prompt(self) -> list[dict]:
-        """The shape LiteLLM expects: role and content, in order."""
-        return [{"role": m.role, "content": m.content} for m in self.messages]
+    def as_prompt(self, limit: int | None = None) -> list[dict]:
+        """The shape LiteLLM expects: role and content, in order.
+
+        With a limit, only that many of the most recent messages are replayed,
+        because an uncapped history means every turn sends more tokens than the
+        one before it and costs more for the same question.
+
+        The limit counts history, not the system message, which is always kept
+        and never counted: it is the conversation's instructions rather than part
+        of its history, and dropping it halfway through would silently change how
+        the model behaves. Counting it would also mean that the smallest allowed
+        limit left room for no history at all.
+
+        What remains has to start with a user message, because a history opening
+        with an answer to a question nobody asked makes no sense to the model and
+        some providers reject it outright.
+        """
+        system = [m for m in self.messages if m.role == "system"][:1]
+        history = [m for m in self.messages if m.role != "system"]
+        if limit is not None and len(history) > limit:
+            history = history[-limit:]
+            while history and history[0].role != "user":
+                history.pop(0)
+        return [{"role": m.role, "content": m.content} for m in system + history]
 
 
 class Message(Base):

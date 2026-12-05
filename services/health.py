@@ -10,10 +10,9 @@ import litellm
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from core.config import DEFAULT_MODEL, PROVIDER_KEYS, api_key
+from core.config import PROVIDER_KEYS, settings
 from dependencies.db import engine
 from services.llm import (
-    OLLAMA_BASE_URL,
     LLMError,
     ask_model,
     list_models,
@@ -29,7 +28,7 @@ def providers() -> list[dict]:
         {
             "name": name,
             "env_var": env_var,
-            "key_configured": api_key(name) is not None,
+            "key_configured": settings.api_key(name) is not None,
         }
         for name, env_var in PROVIDER_KEYS.items()
     ]
@@ -48,7 +47,7 @@ def database_status() -> dict:
 async def ollama_status() -> dict:
     names = await local_model_names()
     return {
-        "base_url": OLLAMA_BASE_URL,
+        "base_url": settings.ollama_base_url,
         "reachable": bool(names),
         "models": [name.split("/", 1)[1] for name in names],
     }
@@ -91,15 +90,17 @@ async def report(run_probes: bool = False) -> dict:
         probes = list(
             await asyncio.gather(*(probe(model["name"]) for model in models))
         )
-        default = next((p for p in probes if p["model"] == DEFAULT_MODEL), None)
+        default = next((p for p in probes if p["model"] == settings.default_model), None)
         if default is not None and not default["ok"]:
             degraded = True
-    elif api_key(DEFAULT_MODEL.split("/")[0]) is None and not DEFAULT_MODEL.startswith("ollama"):
-        degraded = True
+    elif not settings.default_model.startswith("ollama"):
+        provider = settings.default_model.split("/")[0]
+        if settings.api_key(provider) is None:
+            degraded = True
 
     return {
         "status": "degraded" if degraded else "ok",
-        "default_model": DEFAULT_MODEL,
+        "default_model": settings.default_model,
         "providers": providers(),
         "database": database,
         "ollama": ollama,

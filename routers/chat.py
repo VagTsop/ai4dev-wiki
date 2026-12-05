@@ -3,6 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Path, status
 
+from core.config import settings
 from dependencies.db import SessionDep
 from schemas.chat import ChatRequest, ChatResponse, ConversationResponse
 from services import conversations
@@ -33,8 +34,10 @@ def _require(db, conversation_id: str):
     "/chat",
     summary="Send a message in a conversation",
     description="Starts a conversation when conversation_id is omitted, otherwise "
-                "continues the existing one. The whole history is sent to the model "
-                "on every turn, which is why tokens_in keeps growing.",
+                "continues the existing one. The history is replayed to the model on "
+                "every turn, which is why tokens_in grows, up to the most recent "
+                "MAX_HISTORY_MESSAGES messages. Older turns stay stored and readable, "
+                "they are simply no longer sent.",
     response_model=ChatResponse,
     status_code=status.HTTP_200_OK,
     response_description="The reply, plus the cost of this turn and of the conversation",
@@ -48,7 +51,14 @@ async def chat(payload: ChatRequest, db: SessionDep) -> ChatResponse:
     # The new message is not written yet. It joins the prompt as a plain dict, so
     # that a failed call leaves the stored history exactly as it was and there is
     # nothing to undo afterwards.
-    prompt = conversation.as_prompt() + [{"role": "user", "content": payload.message}]
+    #
+    # The limit trims what is sent, not what is stored: a long conversation stays
+    # complete in the database and readable through GET, while the prompt stops
+    # growing. The message about to be sent is not counted, so the window is the
+    # history and the limit is a ceiling on it.
+    prompt = conversation.as_prompt(limit=settings.max_history_messages) + [
+        {"role": "user", "content": payload.message}
+    ]
 
     try:
         # Note for later: the transaction opened above stays open across this
@@ -80,8 +90,9 @@ async def chat(payload: ChatRequest, db: SessionDep) -> ChatResponse:
 @router.get(
     "/chat/{conversation_id}",
     summary="Read a conversation",
-    description="The full message list, system prompt included, exactly as it is "
-                "sent to the model.",
+    description="The full message list, system prompt included. This is everything "
+                "that was stored, which on a long conversation is more than the "
+                "window last sent to the model.",
     response_model=ConversationResponse,
 )
 async def read_conversation(

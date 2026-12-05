@@ -1,19 +1,13 @@
 """Model calls, with timing and cost metrics. Knows nothing about HTTP."""
 import asyncio
-import os
 import time
 from collections.abc import AsyncIterator
 
 import httpx
 
-# core.config reads the .env file, so importing it before litellm means the keys
+# core.config loads the .env file, so importing it before litellm means the keys
 # are already in the environment by the time litellm looks for them.
-from core.config import (
-    COMPARE_MODELS,
-    DEFAULT_MODEL,
-    EXTRA_MODEL_KEYS,
-    OLLAMA_BASE_URL,
-)
+from core.config import settings
 
 import litellm
 
@@ -67,7 +61,7 @@ async def call_model(
     max_tokens: int | None = None,
 ) -> dict:
     """Send a full message list and return the reply with its metrics."""
-    model = model or DEFAULT_MODEL
+    model = model or settings.default_model
 
     start = time.perf_counter()
     try:
@@ -115,7 +109,7 @@ async def stream_model(
     Each yielded dict is either a delta while the model writes, or a single
     closing event carrying tokens, cost and latency.
     """
-    model = model or DEFAULT_MODEL
+    model = model or settings.default_model
     messages = [{"role": "user", "content": question}]
 
     start = time.perf_counter()
@@ -168,7 +162,7 @@ async def compare_models(question: str, models: list[str] | None = None) -> dict
     fails does not cancel the rest: its entry carries an error instead of an
     answer.
     """
-    models = models or COMPARE_MODELS
+    models = models or settings.compare_models
 
     start = time.perf_counter()
     outcomes = await asyncio.gather(
@@ -236,7 +230,7 @@ def count_tokens(text: str, model: str | None = None) -> dict:
     Tokenizers differ between model families, so the same text does not cost the
     same number of tokens everywhere.
     """
-    model = model or DEFAULT_MODEL
+    model = model or settings.default_model
     try:
         tokens = litellm.token_counter(model=model, text=text)
     except Exception as exc:
@@ -258,7 +252,7 @@ async def local_model_names() -> list[str]:
     """Ask the running Ollama server which models it has pulled."""
     try:
         async with httpx.AsyncClient(timeout=3) as client:
-            response = await client.get(f"{OLLAMA_BASE_URL}/api/tags")
+            response = await client.get(f"{settings.ollama_base_url}/api/tags")
             response.raise_for_status()
     except Exception:
         return []
@@ -267,11 +261,8 @@ async def local_model_names() -> list[str]:
 
 async def list_models(provider: str | None = None) -> list[dict]:
     """Every model this service knows about: configured in .env plus local ones."""
-    names: set[str] = set(COMPARE_MODELS)
-    for key in EXTRA_MODEL_KEYS:
-        value = os.getenv(key)
-        if value:
-            names.add(value.strip())
+    names: set[str] = set(settings.compare_models)
+    names.update(settings.catalogue_models)
     names.update(await local_model_names())
 
     models = [describe_model(name) for name in sorted(names)]

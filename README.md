@@ -47,14 +47,27 @@ POST /api/v1/ask
 ## Getting started
 
 ```bash
-docker compose up -d     # PostgreSQL on port 5433
+docker compose up -d          # PostgreSQL on port 5433
 uv sync
-cp .env.example .env     # then fill in your API key
+cp .env.example .env          # then fill in your API key
+uv run alembic upgrade head   # create the schema
 uv run fastapi dev main.py
 ```
 
 Conversations are stored in PostgreSQL. Everything else works without it, and
 `GET /api/v1/health` reports whether the database is reachable.
+
+The schema belongs to Alembic, not to the application: nothing is created at
+startup, so a forgotten migration fails loudly instead of being repaired behind
+your back.
+
+```bash
+uv run alembic revision --autogenerate -m "what changed"   # write a migration
+uv run alembic upgrade head                                # apply it
+uv run alembic downgrade -1                                # undo the last one
+uv run alembic history                                     # the chain so far
+uv run alembic check                                       # models vs database
+```
 
 Interactive docs: <http://localhost:8000/docs>
 
@@ -70,12 +83,13 @@ curl -N -X POST http://localhost:8000/api/v1/ask/stream \
 
 ```
 main.py           the FastAPI application
-core/config.py    every setting, read once
+core/config.py    every setting, declared once and validated at startup
 routers/          HTTP endpoints
 schemas/          Pydantic models for requests and responses
 models/           SQLAlchemy tables
 services/         model calls and storage, with no knowledge of HTTP
 dependencies/     what endpoints ask FastAPI to provide: a session, a page window
+alembic/          one migration per schema change, in order
 ```
 
 The separation matters: `services/` never imports FastAPI, so the same code can be
@@ -96,6 +110,27 @@ A few things that are easy to miss and cost real time:
 - Nothing is written until the model answers. The new message joins the prompt as
   a plain dict, so a failed call leaves the stored history untouched and there is
   no rollback to get right.
+- An uncapped history is a slow leak: the prompt grows every turn, so the same
+  question costs more later in a conversation than it did at the start. Measured
+  on five turns with the window set to four messages, `tokens_in` went 42, 62,
+  81, then stopped at 80. Trimming has two rules worth writing down — the system
+  prompt is never counted or dropped, and what is left has to begin with a user
+  message, because some providers reject a history that opens with an answer.
+- `alembic revision --autogenerate` silently writes an empty migration when the
+  models have not been imported in `env.py`: empty metadata against an empty
+  database is no difference at all. Read every generated file before applying it.
+- Autogenerate does not infer `server_default` from a Python-side `default`, so
+  `cost_total_usd` reached the database as `NOT NULL` with no default. The fix
+  belongs in the model, not in the migration, or the next autogenerate undoes it.
+- Creating tables at import time is worse than it looks. A running `fastapi dev`
+  re-ran `create_all` on every reload, which quietly rebuilt the tables under an
+  autogenerate run and turned a correct migration into an empty one.
+- A list setting is parsed as JSON by the settings source before any validator of
+  ours runs, so `COMPARE_MODELS=a,b` fails at startup until the field is annotated
+  with `NoDecode`.
+- pydantic-settings reads `.env` itself, but `load_dotenv()` is still needed:
+  LiteLLM reads `os.environ` directly, both for the provider key it finds from the
+  model prefix and for `LITELLM_LOCAL_MODEL_COST_MAP` at import time.
 - Not every model accepts every parameter. `claude-haiku-5-5` rejects any
   `temperature` other than 1, which the cost map flags as `supports_sampling_params`.
 - Greek text costs roughly four times the tokens of the equivalent English: the
@@ -116,6 +151,7 @@ A few things that are easy to miss and cost real time:
 - [x] Model catalogue and token measurement
 - [x] Environment, database and provider health checks
 - [x] Conversations stored in PostgreSQL
+- [x] Versioned schema with Alembic, settings validated at startup
 - [ ] Prompt engineering: few-shot examples, structured output
 - [ ] Reliability: timeouts, rate limits, spending caps
 - [ ] RAG over the course slides and repositories
@@ -123,4 +159,5 @@ A few things that are easy to miss and cost real time:
 
 ## Built with
 
-uv · FastAPI · Pydantic · SQLAlchemy · PostgreSQL · LiteLLM · Ollama
+uv · FastAPI · Pydantic · pydantic-settings · SQLAlchemy · Alembic · PostgreSQL ·
+LiteLLM · Ollama

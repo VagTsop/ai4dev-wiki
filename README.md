@@ -17,7 +17,9 @@ and reports what every call cost.
 | `POST /api/v1/ask` | One question, one answer, with tokens, cost and latency |
 | `POST /api/v1/ask/stream` | The same, streamed token by token over server-sent events |
 | `POST /api/v1/chat` | A conversation that remembers, with an optional system prompt |
-| `GET /api/v1/chat/{id}` | The full message list as it is sent to the model |
+| `POST /api/v1/chat/stream` | The same turn, streamed, stored only once it completes |
+| `GET /api/v1/chat` | Conversations, newest first, with their titles and totals |
+| `GET /api/v1/chat/{id}` | The full message list, with what each turn cost |
 | `DELETE /api/v1/chat/{id}` | Forget a conversation |
 | `POST /api/v1/compare` | The same question to several models, run concurrently |
 | `GET /api/v1/models` | Available models with prices and capabilities |
@@ -90,7 +92,7 @@ schemas/          Pydantic models for requests and responses
 services/         the rules: what a turn is, what a model call costs
 repositories/     reading and writing rows
 models/           SQLAlchemy tables
-dependencies/     what endpoints ask FastAPI to provide: a session, a page window
+dependencies/     what endpoints ask FastAPI for: a service, a session, a page
 alembic/          one migration per schema change, in order
 ```
 
@@ -99,6 +101,12 @@ answer. A service holds the rules and decides what counts as one unit of work. A
 repository touches the database. None of them reaches past the next one, and a
 missing conversation is a plain `ConversationNotFound` from the service that
 `exception_handlers.py` turns into a 404.
+
+A service is handed its collaborators rather than importing them, and
+`dependencies/services.py` is the single place that decides which. The point is
+not ceremony: it means the rules of a conversation can be exercised against a
+fake repository and a fake client, with no database and no model call, which is
+where most of the behaviour worth testing actually lives.
 
 The separation is load-bearing, not decorative: nothing under `services/` or
 `repositories/` imports FastAPI, so the same conversation flow runs from a CLI, a
@@ -121,6 +129,19 @@ A few things that are easy to miss and cost real time:
 - Nothing is written until the model answers. The new message joins the prompt as
   a plain dict, so a failed call leaves the stored history untouched and there is
   no rollback to get right.
+- Pricing a stream by multiplying tokens by the rate is arithmetic the library
+  already does better. `litellm.stream_chunk_builder` reassembles the chunks into
+  the response a normal call would have returned, so `completion_cost` can price
+  it: 18 in and 4 out on Haiku came back as $0.0000038, which is exactly the rate
+  card and no longer our own multiplication to keep correct.
+- A streamed turn is stored only when the closing event arrives. Half an answer
+  in the history is worse than none, because it would be replayed into every
+  later turn as if it were complete. Verified by streaming against a model that
+  does not exist: the error travels inside the stream and the history stays at
+  nine messages.
+- `def list(...)` inside a class body shadows the builtin for every annotation
+  that follows it, so a later `-> list[dict]` fails with "'function' object is
+  not subscriptable" at import time.
 - A thin-looking router can still be the problem. This one held the transaction,
   the rollback and the rules of a turn, which made the flow reachable only through
   a web request. The missing layer was the service, not the repository: once the
@@ -169,6 +190,7 @@ A few things that are easy to miss and cost real time:
 - [x] Environment, database and provider health checks
 - [x] Conversations stored in PostgreSQL
 - [x] Versioned schema with Alembic, settings validated at startup
+- [x] Injected services over a repository, with per-turn cost accounting
 - [ ] Prompt engineering: few-shot examples, structured output
 - [ ] Reliability: timeouts, rate limits, spending caps
 - [ ] RAG over the course slides and repositories

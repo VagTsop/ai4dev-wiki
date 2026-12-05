@@ -32,11 +32,18 @@ class ChatRequest(BaseModel):
     )
 
 
-class ChatResponse(BaseModel):
+class ConversationSummary(BaseModel):
     conversation_id: str
+    title: str | None = Field(
+        default=None, description="Taken from the first message of the conversation"
+    )
+    turns: int = Field(description="How many user messages this conversation holds")
+    cost_total_usd: float = Field(description="Cost of the whole conversation so far")
+
+
+class ChatResponse(ConversationSummary):
     answer: str
     model: str
-    turns: int = Field(description="How many user messages this conversation holds")
     finish_reason: str | None = Field(
         default=None,
         description="'stop' when the model finished, 'length' when max_tokens cut it off",
@@ -44,7 +51,6 @@ class ChatResponse(BaseModel):
     tokens_in: int
     tokens_out: int
     cost_usd: float = Field(description="Cost of this turn alone")
-    cost_total_usd: float = Field(description="Cost of the whole conversation so far")
     seconds: float
 
 
@@ -53,8 +59,12 @@ class Message(BaseModel):
     content: str
 
 
-class ConversationResponse(BaseModel):
-    conversation_id: str
-    turns: int
-    cost_total_usd: float
+class ConversationResponse(ConversationSummary):
     messages: list[Message]
+
+
+class ConversationsPage(BaseModel):
+    count: int = Field(description="How many conversations are stored, before paging")
+    skip: int
+    limit: int
+    conversations: list[ConversationSummary] = Field(description="The requested page")

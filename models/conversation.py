@@ -19,6 +19,13 @@ class Conversation(Base):
     __tablename__ = "conversation"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    # Derived from the first user message rather than asked for, so that starting
+    # a conversation stays a single call with nothing extra to fill in.
+    title: Mapped[str | None] = mapped_column(String(200), default=None)
+    # A deliberate denormalisation: the same figure is the sum of the messages'
+    # cost_usd. It is stored so that conversations can be listed and sorted by
+    # what they cost without loading every message of every one of them. The
+    # service keeps the two in step, and the tests assert that they agree.
     # Both defaults on purpose. default is applied by SQLAlchemy when the ORM
     # creates the object; server_default is in the table itself, so a row
     # inserted by anything else - a migration, a fixture, psql - also starts at
@@ -81,6 +88,19 @@ class Message(Base):
     position: Mapped[int] = mapped_column(index=True)
     role: Mapped[str] = mapped_column(String(16))
     content: Mapped[str] = mapped_column(Text)
+
+    # What this message cost, and who wrote it. Only assistant messages carry
+    # these: a user message is not generated, so it has no model and no price of
+    # its own, and its tokens are already counted in the answer's prompt_tokens.
+    # Per message rather than per conversation, because that is what answers
+    # "which turn got expensive" instead of only "this conversation cost 3 cents".
+    model: Mapped[str | None] = mapped_column(String(100), default=None)
+    prompt_tokens: Mapped[int | None] = mapped_column(default=None)
+    completion_tokens: Mapped[int | None] = mapped_column(default=None)
+    cost_usd: Mapped[Decimal] = mapped_column(
+        Numeric(14, 8), default=Decimal("0"), server_default=text("0")
+    )
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

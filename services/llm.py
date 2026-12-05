@@ -98,8 +98,8 @@ async def ask_model(
     return await call_model(messages, model, temperature, max_tokens)
 
 
-async def stream_model(
-    question: str,
+async def stream_messages(
+    messages: list[dict],
     model: str | None = None,
     temperature: float | None = None,
     max_tokens: int | None = None,
@@ -107,10 +107,15 @@ async def stream_model(
     """Yield the answer piece by piece, then a final event with the metrics.
 
     Each yielded dict is either a delta while the model writes, or a single
-    closing event carrying tokens, cost and latency.
+    closing event carrying the answer, tokens, cost and latency.
+
+    The chunks are kept so that stream_chunk_builder can reassemble them into the
+    response a non-streaming call would have returned. That is what lets
+    completion_cost price the call: pricing a stream by multiplying tokens by the
+    rate ourselves works for simple models but ignores everything the library
+    knows about cached input, tiered rates and per-provider rules.
     """
     model = model or settings.default_model
-    messages = [{"role": "user", "content": question}]
 
     start = time.perf_counter()
     try:
@@ -124,34 +129,46 @@ async def stream_model(
     except Exception as exc:
         raise _translate(exc, model) from exc
 
-    tokens_in = tokens_out = 0
-    async for chunk in stream:
-        usage = getattr(chunk, "usage", None)
-        if usage:
-            tokens_in = usage.prompt_tokens or tokens_in
-            tokens_out = usage.completion_tokens or tokens_out
-        if not chunk.choices:
-            continue
-        delta = chunk.choices[0].delta.content
-        if delta:
-            yield {"delta": delta}
+    chunks = []
+    try:
+        async for chunk in stream:
+            chunks.append(chunk)
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta.content
+            if delta:
+                yield {"delta": delta}
+    except Exception as exc:
+        raise _translate(exc, model) from exc
 
-    cost = 0.0
-    info = describe_model(model)
-    if info["input_cost_per_1m"] is not None:
-        cost = (
-            tokens_in * info["input_cost_per_1m"]
-            + tokens_out * info["output_cost_per_1m"]
-        ) / PER_MILLION
+    seconds = round(time.perf_counter() - start, 2)
+    full = litellm.stream_chunk_builder(chunks, messages=messages)
+    if full is None:
+        raise LLMError(f"'{model}' returned an empty stream.", 502)
 
+    usage = full.usage
     yield {
         "done": True,
+        "answer": full.choices[0].message.content or "",
         "model": model,
-        "tokens_in": tokens_in,
-        "tokens_out": tokens_out,
-        "cost_usd": round(cost, 8),
-        "seconds": round(time.perf_counter() - start, 2),
+        "finish_reason": full.choices[0].finish_reason,
+        "tokens_in": usage.prompt_tokens or 0,
+        "tokens_out": usage.completion_tokens or 0,
+        "cost_usd": round(_price(full), 8),
+        "seconds": seconds,
     }
+
+
+async def stream_model(
+    question: str,
+    model: str | None = None,
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+) -> AsyncIterator[dict]:
+    """Stream a single question with no conversation history."""
+    messages = [{"role": "user", "content": question}]
+    async for event in stream_messages(messages, model, temperature, max_tokens):
+        yield event
 
 
 async def compare_models(question: str, models: list[str] | None = None) -> dict:
@@ -269,3 +286,36 @@ async def list_models(provider: str | None = None) -> list[dict]:
     if provider:
         models = [m for m in models if m["provider"] == provider]
     return models
+
+
+class LLMClient:
+    """The model calls a service is allowed to depend on.
+
+    A thin wrapper, and that is the point: a service that calls the module
+    functions directly is bound to a real provider, so testing its rules means
+    paying for a model call or patching an import. A service handed an LLMClient
+    can be handed a fake one that returns a fixed answer.
+
+    Only the conversation flow takes one. The stateless endpoints call the
+    functions above, because they have no rules of their own to test: /ask
+    forwards a question and shapes the reply, and injecting anything there would
+    buy nothing.
+    """
+
+    async def complete(
+        self,
+        messages: list[dict],
+        model: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> dict:
+        return await call_model(messages, model, temperature, max_tokens)
+
+    def stream(
+        self,
+        messages: list[dict],
+        model: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> AsyncIterator[dict]:
+        return stream_messages(messages, model, temperature, max_tokens)

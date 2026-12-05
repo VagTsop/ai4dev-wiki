@@ -1,13 +1,16 @@
-"""Conversation storage, backed by the database.
+"""Reading and writing conversations.
 
 This used to be a dictionary in memory, which lost everything on restart and
 could not be shared between worker processes. The interface is almost the same;
 what changed is that every function now takes the session it should work in.
+
+Only data access lives here. Accumulating the bill and deciding when a turn is
+finished are rules about conversations, not about storage, so they sit in
+services/chat.py instead.
 """
 import uuid
 from decimal import Decimal
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from models import Conversation, Message
@@ -44,18 +47,3 @@ def add_message(db: Session, conversation: Conversation, role: str, content: str
     )
     db.add(message)
     return message
-
-
-def add_cost(conversation: Conversation, amount: float) -> None:
-    """Accumulate the conversation's bill.
-
-    The float is converted through its string form on purpose: Decimal(0.1) is
-    not a tenth, while Decimal("0.1") is.
-    """
-    conversation.cost_total_usd = (
-        Decimal(conversation.cost_total_usd) + Decimal(str(amount))
-    )
-
-
-def ids(db: Session) -> list[str]:
-    return list(db.scalars(select(Conversation.id).order_by(Conversation.created_at)))

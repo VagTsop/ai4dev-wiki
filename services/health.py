@@ -11,7 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from core.config import PROVIDER_KEYS, settings
-from dependencies.db import engine
+from core.database import engine
 from services.llm import (
     LLMError,
     ask_model,

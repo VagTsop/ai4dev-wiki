@@ -3,29 +3,22 @@
 get_db is a dependency with yield: everything before the yield runs before the
 endpoint, everything after it runs once the response has been sent, whether the
 endpoint succeeded or raised. That is what guarantees the session is closed.
+
+The engine and the session factory live in core/database.py, so that code with no
+web request behind it can open a session without importing FastAPI through here.
 """
+from collections.abc import Iterator
 from typing import Annotated
 
 from fastapi import Depends
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 
-from core.config import settings
-
-# pool_pre_ping checks a pooled connection is still alive before handing it out,
-# which matters when the database restarts under a long-running application.
-engine = create_engine(settings.database_url, pool_pre_ping=True)
-# expire_on_commit=False keeps objects readable after commit, so an endpoint can
-# still build its response from them without a second round trip.
-SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+from core.database import SessionLocal
 
 
-def get_db():
-    db = SessionLocal()
-    try:
+def get_db() -> Iterator[Session]:
+    with SessionLocal() as db:
         yield db
-    finally:
-        db.close()
 
 
 SessionDep = Annotated[Session, Depends(get_db)]

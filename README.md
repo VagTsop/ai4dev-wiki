@@ -84,16 +84,27 @@ curl -N -X POST http://localhost:8000/api/v1/ask/stream \
 ```
 main.py           the FastAPI application
 core/config.py    every setting, declared once and validated at startup
-routers/          HTTP endpoints
+core/database.py  the engine and the session factory
+routers/          HTTP endpoints, and nothing else
 schemas/          Pydantic models for requests and responses
+services/         the rules: what a turn is, what a model call costs
+repositories/     reading and writing rows
 models/           SQLAlchemy tables
-services/         model calls and storage, with no knowledge of HTTP
 dependencies/     what endpoints ask FastAPI to provide: a session, a page window
 alembic/          one migration per schema change, in order
 ```
 
-The separation matters: `services/` never imports FastAPI, so the same code can be
-driven from a CLI, a scheduled job or a test.
+Three layers, from the outside in. A router reads the request and shapes the
+answer. A service holds the rules and decides what counts as one unit of work. A
+repository touches the database. None of them reaches past the next one, and a
+missing conversation is a plain `ConversationNotFound` from the service that
+`exception_handlers.py` turns into a 404.
+
+The separation is load-bearing, not decorative: nothing under `services/` or
+`repositories/` imports FastAPI, so the same conversation flow runs from a CLI, a
+scheduled job or a test. That is checkable, and worth checking, because it broke
+once already — the session factory used to live in `dependencies/db.py`, which
+imports FastAPI, so anything wanting a session dragged the web framework in.
 
 ## Notes from building it
 
@@ -110,6 +121,12 @@ A few things that are easy to miss and cost real time:
 - Nothing is written until the model answers. The new message joins the prompt as
   a plain dict, so a failed call leaves the stored history untouched and there is
   no rollback to get right.
+- A thin-looking router can still be the problem. This one held the transaction,
+  the rollback and the rules of a turn, which made the flow reachable only through
+  a web request. The missing layer was the service, not the repository: once the
+  orchestration moved out of the router, three layers each had something to do,
+  and adding a repository on top of the old storage module would have meant two
+  layers with nothing between them.
 - An uncapped history is a slow leak: the prompt grows every turn, so the same
   question costs more later in a conversation than it did at the start. Measured
   on five turns with the window set to four messages, `tokens_in` went 42, 62,

@@ -47,10 +47,14 @@ POST /api/v1/ask
 ## Getting started
 
 ```bash
+docker compose up -d     # PostgreSQL on port 5433
 uv sync
 cp .env.example .env     # then fill in your API key
 uv run fastapi dev main.py
 ```
+
+Conversations are stored in PostgreSQL. Everything else works without it, and
+`GET /api/v1/health` reports whether the database is reachable.
 
 Interactive docs: <http://localhost:8000/docs>
 
@@ -66,9 +70,12 @@ curl -N -X POST http://localhost:8000/api/v1/ask/stream \
 
 ```
 main.py           the FastAPI application
+core/config.py    every setting, read once
 routers/          HTTP endpoints
 schemas/          Pydantic models for requests and responses
-services/         model calls and state, with no knowledge of HTTP
+models/           SQLAlchemy tables
+services/         model calls and storage, with no knowledge of HTTP
+dependencies/     what endpoints ask FastAPI to provide: a session, a page window
 ```
 
 The separation matters: `services/` never imports FastAPI, so the same code can be
@@ -82,8 +89,13 @@ A few things that are easy to miss and cost real time:
   server for the length of the call, so everything here uses `acompletion`.
 - `/compare` starts every model before awaiting any of them, so a run takes as
   long as the slowest model rather than the sum of all of them.
-- Conversations live in a dictionary in memory. Restarting loses them, and more
-  than one worker process would split them.
+- Conversations used to live in a dictionary in memory, which lost everything on
+  restart. They are rows now, but the transaction opened to read a conversation
+  stays open across the model call. Fine for one user, worth splitting in two
+  under real traffic.
+- Nothing is written until the model answers. The new message joins the prompt as
+  a plain dict, so a failed call leaves the stored history untouched and there is
+  no rollback to get right.
 - Not every model accepts every parameter. `claude-haiku-5-5` rejects any
   `temperature` other than 1, which the cost map flags as `supports_sampling_params`.
 - Greek text costs roughly four times the tokens of the equivalent English: the
@@ -102,7 +114,8 @@ A few things that are easy to miss and cost real time:
 - [x] Conversations with history and a system prompt
 - [x] Streaming responses
 - [x] Model catalogue and token measurement
-- [x] Environment and provider health checks
+- [x] Environment, database and provider health checks
+- [x] Conversations stored in PostgreSQL
 - [ ] Prompt engineering: few-shot examples, structured output
 - [ ] Reliability: timeouts, rate limits, spending caps
 - [ ] RAG over the course slides and repositories
@@ -110,4 +123,4 @@ A few things that are easy to miss and cost real time:
 
 ## Built with
 
-uv · FastAPI · Pydantic · LiteLLM · Ollama
+uv · FastAPI · Pydantic · SQLAlchemy · PostgreSQL · LiteLLM · Ollama

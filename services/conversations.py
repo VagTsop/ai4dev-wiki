@@ -1,45 +1,61 @@
-"""In-memory store for chat conversations.
+"""Conversation storage, backed by the database.
 
-This is deliberately the simplest thing that works while developing: a dictionary
-living inside one process. Two consequences are worth knowing before this ever
-reaches a server. Restarting the application loses every conversation, and with
-more than one worker process the same conversation id may land on a worker that
-has never seen it. A real deployment keeps this in Redis or a database.
+This used to be a dictionary in memory, which lost everything on restart and
+could not be shared between worker processes. The interface is almost the same;
+what changed is that every function now takes the session it should work in.
 """
 import uuid
-from dataclasses import dataclass, field
+from decimal import Decimal
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from models import Conversation, Message
 
 
-@dataclass
-class Conversation:
-    id: str
-    messages: list[dict] = field(default_factory=list)
-    cost_total_usd: float = 0.0
-
-    @property
-    def turns(self) -> int:
-        return sum(1 for message in self.messages if message["role"] == "user")
-
-
-_store: dict[str, Conversation] = {}
-
-
-def create(system: str | None = None) -> Conversation:
+def create(db: Session, system: str | None = None) -> Conversation:
     """Start a conversation, optionally pinned to a system prompt."""
-    conversation = Conversation(id=uuid.uuid4().hex[:12])
+    conversation = Conversation(id=uuid.uuid4().hex[:12], cost_total_usd=Decimal("0"))
+    db.add(conversation)
     if system:
-        conversation.messages.append({"role": "system", "content": system})
-    _store[conversation.id] = conversation
+        add_message(db, conversation, "system", system)
+    db.flush()  # assigns the row without ending the transaction
     return conversation
 
 
-def get(conversation_id: str) -> Conversation | None:
-    return _store.get(conversation_id)
+def get(db: Session, conversation_id: str) -> Conversation | None:
+    return db.get(Conversation, conversation_id)
 
 
-def delete(conversation_id: str) -> bool:
-    return _store.pop(conversation_id, None) is not None
+def delete(db: Session, conversation_id: str) -> bool:
+    conversation = db.get(Conversation, conversation_id)
+    if conversation is None:
+        return False
+    db.delete(conversation)
+    return True
 
 
-def ids() -> list[str]:
-    return list(_store)
+def add_message(db: Session, conversation: Conversation, role: str, content: str) -> Message:
+    message = Message(
+        conversation=conversation,
+        position=len(conversation.messages),
+        role=role,
+        content=content,
+    )
+    db.add(message)
+    return message
+
+
+def add_cost(conversation: Conversation, amount: float) -> None:
+    """Accumulate the conversation's bill.
+
+    The float is converted through its string form on purpose: Decimal(0.1) is
+    not a tenth, while Decimal("0.1") is.
+    """
+    conversation.cost_total_usd = (
+        Decimal(conversation.cost_total_usd) + Decimal(str(amount))
+    )
+
+
+def ids(db: Session) -> list[str]:
+    return list(db.scalars(select(Conversation.id).order_by(Conversation.created_at)))

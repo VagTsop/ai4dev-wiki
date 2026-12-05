@@ -3,6 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Path, status
 
+from dependencies.db import SessionDep
 from schemas.chat import ChatRequest, ChatResponse, ConversationResponse
 from services import conversations
 from services.llm import LLMError, call_model
@@ -18,8 +19,8 @@ ConversationId = Annotated[
 ]
 
 
-def _require(conversation_id: str):
-    conversation = conversations.get(conversation_id)
+def _require(db, conversation_id: str):
+    conversation = conversations.get(db, conversation_id)
     if conversation is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -38,38 +39,40 @@ def _require(conversation_id: str):
     status_code=status.HTTP_200_OK,
     response_description="The reply, plus the cost of this turn and of the conversation",
 )
-async def chat(payload: ChatRequest) -> ChatResponse:
+async def chat(payload: ChatRequest, db: SessionDep) -> ChatResponse:
     if payload.conversation_id:
-        conversation = _require(payload.conversation_id)
+        conversation = _require(db, payload.conversation_id)
     else:
-        conversation = conversations.create(payload.system)
+        conversation = conversations.create(db, payload.system)
 
-    conversation.messages.append({"role": "user", "content": payload.message})
+    # The new message is not written yet. It joins the prompt as a plain dict, so
+    # that a failed call leaves the stored history exactly as it was and there is
+    # nothing to undo afterwards.
+    prompt = conversation.as_prompt() + [{"role": "user", "content": payload.message}]
 
     try:
+        # Note for later: the transaction opened above stays open across this
+        # call, which can take tens of seconds on a local model. Fine for one
+        # user, worth splitting into two transactions under real traffic.
         result = await call_model(
-            conversation.messages,
+            prompt,
             payload.model,
             payload.temperature,
             payload.max_tokens,
         )
     except LLMError:
-        # This endpoint still catches, because it has cleaning up to do: drop the
-        # question that never got an answer, so the history stays a clean
-        # alternation of user and assistant turns. Translating the error into a
-        # response is not our job, so it is re-raised for the handler.
-        conversation.messages.pop()
+        db.rollback()
         raise
 
-    conversation.messages.append({"role": "assistant", "content": result["answer"]})
-    conversation.cost_total_usd = round(
-        conversation.cost_total_usd + result["cost_usd"], 8
-    )
+    conversations.add_message(db, conversation, "user", payload.message)
+    conversations.add_message(db, conversation, "assistant", result["answer"])
+    conversations.add_cost(conversation, result["cost_usd"])
+    db.commit()
 
     return ChatResponse(
         conversation_id=conversation.id,
         turns=conversation.turns,
-        cost_total_usd=conversation.cost_total_usd,
+        cost_total_usd=float(conversation.cost_total_usd),
         **result,
     )
 
@@ -81,13 +84,15 @@ async def chat(payload: ChatRequest) -> ChatResponse:
                 "sent to the model.",
     response_model=ConversationResponse,
 )
-async def read_conversation(conversation_id: ConversationId) -> ConversationResponse:
-    conversation = _require(conversation_id)
+async def read_conversation(
+    conversation_id: ConversationId, db: SessionDep
+) -> ConversationResponse:
+    conversation = _require(db, conversation_id)
     return ConversationResponse(
         conversation_id=conversation.id,
         turns=conversation.turns,
-        cost_total_usd=conversation.cost_total_usd,
-        messages=conversation.messages,
+        cost_total_usd=float(conversation.cost_total_usd),
+        messages=conversation.as_prompt(),
     )
 
 
@@ -97,6 +102,7 @@ async def read_conversation(conversation_id: ConversationId) -> ConversationResp
     status_code=status.HTTP_204_NO_CONTENT,
     response_description="Deleted",
 )
-async def delete_conversation(conversation_id: ConversationId) -> None:
-    _require(conversation_id)
-    conversations.delete(conversation_id)
+async def delete_conversation(conversation_id: ConversationId, db: SessionDep) -> None:
+    _require(db, conversation_id)
+    conversations.delete(db, conversation_id)
+    db.commit()

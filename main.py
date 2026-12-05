@@ -3,6 +3,7 @@ import logging
 from fastapi import FastAPI
 
 import exception_handlers
+from dependencies.db import create_tables
 from routers.ask import router as ask_router
 from routers.chat import router as chat_router
 from routers.compare import router as compare_router
@@ -21,6 +22,10 @@ app = FastAPI(
 )
 
 exception_handlers.register(app)
+
+# Creates the tables if they are missing. A real deployment would use Alembic
+# migrations instead, so that changes to an existing schema are versioned.
+create_tables()
 
 # Route order matters: FastAPI matches in the order routes are declared, so a
 # fixed path must always be registered before a path that captures a parameter.

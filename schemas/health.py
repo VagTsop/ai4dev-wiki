@@ -8,6 +8,12 @@ class ProviderStatus(BaseModel):
     key_configured: bool
 
 
+class DatabaseStatus(BaseModel):
+    reachable: bool
+    version: str | None = None
+    detail: str | None = Field(default=None, description="Why the connection failed")
+
+
 class OllamaStatus(BaseModel):
     base_url: str
     reachable: bool
@@ -25,9 +31,10 @@ class ProbeResult(BaseModel):
 
 
 class HealthResponse(BaseModel):
-    status: str = Field(description="'ok' when the default model can be called, otherwise 'degraded'")
+    status: str = Field(description="'ok' when the database answers and the default model can be called")
     default_model: str
     providers: list[ProviderStatus]
+    database: DatabaseStatus
     ollama: OllamaStatus
     models_known: int
     cost_map_entries: int = Field(description="How many models LiteLLM can price")

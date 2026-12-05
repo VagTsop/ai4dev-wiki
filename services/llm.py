@@ -5,19 +5,17 @@ import time
 from collections.abc import AsyncIterator
 
 import httpx
-from dotenv import load_dotenv
 
-load_dotenv()
+# core.config reads the .env file, so importing it before litellm means the keys
+# are already in the environment by the time litellm looks for them.
+from core.config import (
+    COMPARE_MODELS,
+    DEFAULT_MODEL,
+    EXTRA_MODEL_KEYS,
+    OLLAMA_BASE_URL,
+)
 
 import litellm
-
-DEFAULT_MODEL = os.getenv("MODEL", "anthropic/claude-haiku-5-5")
-COMPARE_MODELS = [
-    name.strip()
-    for name in os.getenv("COMPARE_MODELS", DEFAULT_MODEL).split(",")
-    if name.strip()
-]
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 
 PER_MILLION = 1_000_000
 
@@ -270,7 +268,7 @@ async def local_model_names() -> list[str]:
 async def list_models(provider: str | None = None) -> list[dict]:
     """Every model this service knows about: configured in .env plus local ones."""
     names: set[str] = set(COMPARE_MODELS)
-    for key in ("MODEL", "MODEL_LOCAL", "MODEL_OPENROUTER_FREE"):
+    for key in EXTRA_MODEL_KEYS:
         value = os.getenv(key)
         if value:
             names.add(value.strip())

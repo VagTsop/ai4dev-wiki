@@ -2,28 +2,23 @@
 
 This is the service equivalent of the setup scripts in the course repository. It
 answers the question you ask yourself every time something breaks: is my key
-there, is Ollama up, and does the model actually reply?
+there, is the database up, is Ollama running, and does the model actually reply?
 """
 import asyncio
-import os
 
 import litellm
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
+from core.config import DEFAULT_MODEL, PROVIDER_KEYS, api_key
+from dependencies.db import engine
 from services.llm import (
-    DEFAULT_MODEL,
     OLLAMA_BASE_URL,
     LLMError,
     ask_model,
     list_models,
     local_model_names,
 )
-
-PROVIDER_KEYS = {
-    "anthropic": "ANTHROPIC_API_KEY",
-    "openai": "OPENAI_API_KEY",
-    "gemini": "GEMINI_API_KEY",
-    "openrouter": "OPENROUTER_API_KEY",
-}
 
 PROBE_TIMEOUT_SECONDS = 30
 
@@ -34,10 +29,20 @@ def providers() -> list[dict]:
         {
             "name": name,
             "env_var": env_var,
-            "key_configured": bool(os.getenv(env_var, "").strip()),
+            "key_configured": api_key(name) is not None,
         }
         for name, env_var in PROVIDER_KEYS.items()
     ]
+
+
+def database_status() -> dict:
+    """Whether the database answers, and which version it is."""
+    try:
+        with engine.connect() as connection:
+            version = connection.execute(text("SELECT version()")).scalar()
+    except SQLAlchemyError as exc:
+        return {"reachable": False, "version": None, "detail": str(exc)[:200]}
+    return {"reachable": True, "version": version.split(" on ")[0], "detail": None}
 
 
 async def ollama_status() -> dict:
@@ -78,26 +83,25 @@ async def report(run_probes: bool = False) -> dict:
     """Everything worth knowing about this installation."""
     models = await list_models()
     ollama = await ollama_status()
+    database = database_status()
 
     probes = None
-    status = "ok"
+    degraded = not database["reachable"]
     if run_probes:
         probes = list(
             await asyncio.gather(*(probe(model["name"]) for model in models))
         )
         default = next((p for p in probes if p["model"] == DEFAULT_MODEL), None)
         if default is not None and not default["ok"]:
-            status = "degraded"
-    else:
-        provider = DEFAULT_MODEL.split("/")[0]
-        env_var = PROVIDER_KEYS.get(provider)
-        if env_var and not os.getenv(env_var, "").strip():
-            status = "degraded"
+            degraded = True
+    elif api_key(DEFAULT_MODEL.split("/")[0]) is None and not DEFAULT_MODEL.startswith("ollama"):
+        degraded = True
 
     return {
-        "status": status,
+        "status": "degraded" if degraded else "ok",
         "default_model": DEFAULT_MODEL,
         "providers": providers(),
+        "database": database,
         "ollama": ollama,
         "models_known": len(models),
         "cost_map_entries": len(litellm.model_cost),

@@ -1,0 +1,29 @@
+# The database this project expects. Start it with: docker compose up -d
+#
+# The image is pgvector rather than plain postgres: it ships the vector
+# extension, so the embeddings of the RAG module will live in this same
+# database instead of needing a second system.
+#
+# Port 5433 on purpose, to stay out of the way of any PostgreSQL already
+# installed on the machine and listening on 5432.
+
+services:
+  db:
+    image: pgvector/pgvector:pg18
+    container_name: ai4dev-pg
+    environment:
+      POSTGRES_USER: ai4dev
+      POSTGRES_PASSWORD: ai4dev
+      POSTGRES_DB: ai4dev
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ai4dev -d ai4dev"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:

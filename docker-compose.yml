@@ -1,4 +1,7 @@
-# The database this project expects. Start it with: docker compose up -d
+# The database and the service. Start both with: docker compose up -d --build
+#
+# The database alone is still enough for local development — `docker compose up
+# -d db` — which is how it was used before the application had an image.
 #
 # The image is pgvector rather than plain postgres: it ships the vector
 # extension, so the embeddings of the RAG module will live in this same
@@ -24,6 +27,36 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  app:
+    build: .
+    container_name: ai4dev-api
+    depends_on:
+      db:
+        # Not "started": Postgres accepts connections seconds after the process
+        # exists, and the first thing this container does is run migrations.
+        # Without the health check they fail on a database that is not ready.
+        condition: service_healthy
+    environment:
+      # Inside the compose network the database answers on its service name and
+      # its own port, not on the 5433 the host sees.
+      DATABASE_URL: postgresql+psycopg://ai4dev:ai4dev@db:5432/ai4dev
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
+    env_file:
+      # The provider keys. The file is in .gitignore and in .dockerignore, so it
+      # is never committed and never baked into the image: compose reads it on
+      # the host and passes the values to the running container.
+      #
+      # Plain string, not the path/required form: that one needs Compose 2.24
+      # and fails to parse on older ones. So .env has to exist — copy
+      # .env.example to .env before the first `up`, as the README says.
+      - .env
+    extra_hosts:
+      # Ollama runs on the host, not in compose. Without this the container has
+      # no name for the machine it is running on.
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "8000:8000"
 
 volumes:
   pgdata:

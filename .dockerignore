@@ -1,0 +1,25 @@
+# What must not reach the build context. Two reasons, and the second matters
+# more: a smaller image, and no secret baked into a layer. Anything copied into
+# an image stays in it, readable by anyone who can pull it, even if a later
+# step deletes the file.
+
+.env
+.env.*
+!.env.example
+
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+.git/
+.gitignore
+.idea/
+.vscode/
+
+# Not needed to run the service: the image is built with --no-dev, so there is
+# no pytest in it to run these with.
+tests/
+pytest.ini

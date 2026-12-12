@@ -52,6 +52,34 @@ class ChatService:
             "messages": conversation.as_prompt(),
         }
 
+    def messages(self, conversation_id: str) -> dict:
+        """The stored messages with their accounting, oldest first.
+
+        read() hands back the prompt form, because that is what a caller
+        replaying a conversation needs. This hands back the rows: per-message
+        model, tokens and cost, which is what answers "which turn got
+        expensive" rather than only "this conversation cost three cents".
+        """
+        conversation = self._require(conversation_id)
+        messages = sorted(conversation.messages, key=lambda m: m.position)
+        return {
+            "conversation_id": conversation.id,
+            "count": len(messages),
+            "messages": [
+                {
+                    "position": m.position,
+                    "role": m.role,
+                    "content": m.content,
+                    "model": m.model,
+                    "tokens_in": m.prompt_tokens,
+                    "tokens_out": m.completion_tokens,
+                    "cost_usd": float(m.cost_usd),
+                    "created_at": m.created_at,
+                }
+                for m in messages
+            ],
+        }
+
     def list_conversations(self, skip: int = 0, limit: int = 20) -> dict:
         """A page of conversations, newest first.
 

@@ -16,6 +16,8 @@ from dependencies.services import ChatServiceDep
 from schemas.chat import (
     ChatRequest,
     ChatResponse,
+    ConversationMessageRequest,
+    ConversationMessages,
     ConversationResponse,
     ConversationsPage,
 )
@@ -112,6 +114,51 @@ async def read_conversation(
     conversation_id: ConversationId, service: ChatServiceDep
 ) -> ConversationResponse:
     return ConversationResponse(**service.read(conversation_id))
+
+
+@router.get(
+    "/chat/{conversation_id}/messages",
+    summary="The messages of a conversation, with what each cost",
+    description="The stored rows rather than the prompt: every message with "
+                "its position, the model that wrote it, its tokens and its own "
+                "cost. Reading the conversation gives role and content, which "
+                "is what a model needs; this is what a person needs when the "
+                "total looks wrong and the question is which turn caused it.",
+    response_model=ConversationMessages,
+)
+async def conversation_messages(
+    conversation_id: ConversationId, service: ChatServiceDep
+) -> ConversationMessages:
+    return ConversationMessages(**service.messages(conversation_id))
+
+
+@router.post(
+    "/chat/{conversation_id}/messages",
+    summary="Send a message to a conversation named in the path",
+    description="The same turn as POST /chat, addressed to a conversation that "
+                "already exists. The id is in the URL instead of the body, so a "
+                "caller holding a conversation does not have to repeat it and "
+                "cannot start a new one by mistake.",
+    response_model=ChatResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def send_to_conversation(
+    conversation_id: ConversationId,
+    payload: ConversationMessageRequest,
+    service: ChatServiceDep,
+) -> ChatResponse:
+    # The conversation has to exist: this route addresses one, it does not open
+    # one. service.send_message would happily start a new conversation for an
+    # unknown id, which would turn a typo in the URL into a silent new thread.
+    service.messages(conversation_id)
+    result = await service.send_message(
+        message=payload.message,
+        conversation_id=conversation_id,
+        model=payload.model,
+        temperature=payload.temperature,
+        max_tokens=payload.max_tokens,
+    )
+    return ChatResponse(**result)
 
 
 @router.delete(

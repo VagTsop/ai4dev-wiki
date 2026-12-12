@@ -21,6 +21,8 @@ and reports what every call cost.
 | `GET /api/v1/chat` | Conversations, newest first, with their titles and totals |
 | `GET /api/v1/chat/{id}` | The full message list, with what each turn cost |
 | `DELETE /api/v1/chat/{id}` | Forget a conversation |
+| `GET /api/v1/chat/{id}/messages` | Every stored message with its model, tokens and own cost |
+| `POST /api/v1/chat/{id}/messages` | A turn addressed to a conversation that already exists |
 | `POST /api/v1/compare` | The same question to several models, run concurrently |
 | `GET /api/v1/models` | Available models with prices and capabilities |
 | `GET /api/v1/models/{name}` | Details for one model |
@@ -124,13 +126,30 @@ cannot lie.
 
 ## Getting started
 
+Two ways. For development, with the database in a container and the service on
+your machine so edits reload:
+
 ```bash
-docker compose up -d          # PostgreSQL on port 5433
-uv sync
 cp .env.example .env          # then fill in your API key
+docker compose up -d db       # PostgreSQL on port 5433
+uv sync
 uv run alembic upgrade head   # create the schema
 uv run fastapi dev main.py
 ```
+
+Or the whole thing in containers, which is how it is meant to be deployed —
+nothing installed on the host but Docker:
+
+```bash
+cp .env.example .env
+docker compose up -d --build  # database and service, migrations on startup
+```
+
+The service then answers on <http://localhost:8000>. The container runs
+`alembic upgrade head` before the server starts, so a fresh database is
+migrated on its own; the application still creates no table by itself. A local
+Ollama keeps working from inside the container through
+`host.docker.internal`, which compose maps to the host.
 
 Conversations are stored in PostgreSQL. Everything else works without it, and
 `GET /api/v1/health` reports whether the database is reachable.

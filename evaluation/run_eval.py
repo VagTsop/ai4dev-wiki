@@ -42,10 +42,12 @@ def load_cases() -> list[dict]:
     return json.loads(CASES.read_text(encoding="utf8"))
 
 
-async def run_once(case: dict, model: str | None, prompt: str) -> tuple[dict, dict]:
+async def run_once(
+    case: dict, model: str | None, prompt: str, force_level: str | None = None
+) -> tuple[dict, dict]:
     """Classify one case. Returns (per-field results, metrics)."""
     try:
-        result = await classify_question(case["question"], model, prompt)
+        result = await classify_question(case["question"], model, prompt, force_level)
     except LLMError as exc:
         # A refused or malformed answer is a failure of every field, not a
         # crash: the run has to finish so the other cases still get scored.
@@ -60,6 +62,8 @@ async def run_once(case: dict, model: str | None, prompt: str) -> tuple[dict, di
         "cost_usd": result["cost_usd"],
         "seconds": result["seconds"],
         "model": result["model"],
+        "level": result["level"],
+        "attempts": result["attempts"],
     }
 
 
@@ -71,6 +75,9 @@ async def main() -> int:
     ap.add_argument("--min", type=float, default=None,
                     help="Exit non-zero below this percentage, for CI")
     ap.add_argument("--hard-only", action="store_true", help="Only the hard cases")
+    ap.add_argument("--level", default=None, choices=["prompt_only", "json_mode"],
+                    help="Give up the guarantee this model could have, to score "
+                         "the same model with and without it")
     args = ap.parse_args()
 
     cases = load_cases()
@@ -89,17 +96,21 @@ async def main() -> int:
     unstable: list[str] = []
     failures: list[str] = []
     model_used = args.model or "(default)"
+    level_used = "?"
+    retried = 0
 
     for case in cases:
         marks = []
         for _ in range(args.repeat):
-            hits, meta = await run_once(case, args.model, args.prompt)
+            hits, meta = await run_once(case, args.model, args.prompt, args.level)
             checks += len(FIELDS)
             for f in FIELDS:
                 per_field[f] += hits[f]
             cost += meta.get("cost_usd", 0.0)
             answered_seconds += meta.get("seconds", 0.0)
             model_used = meta.get("model", model_used)
+            level_used = meta.get("level", level_used)
+            retried += max(0, meta.get("attempts", 1) - 1)
             marks.append(hits)
             if "error" in meta:
                 failures.append(f"  case {case['id']}: {meta['error']}")
@@ -129,7 +140,12 @@ async def main() -> int:
     # provider spent on calls that came back, which is the per-question latency
     # the endpoint will show. A rejected answer still took time and still shows
     # up in elapsed, which is why reporting only the second one read as 0.0s.
-    print(f"score {hit}/{checks} = {pct:.0f}%   model {model_used}")
+    # The level belongs next to the score. Reading 84% without knowing a schema
+    # was enforced, or 67% without knowing it was not, invites crediting the
+    # prompt for what the provider did.
+    print(f"score {hit}/{checks} = {pct:.0f}%   model {model_used}   "
+          f"guarantee {level_used}"
+          + (f"   {retried} retried" if retried else ""))
     print(f"{elapsed:.0f}s elapsed, {answered_seconds:.0f}s in answered calls   "
           f"${cost:.4f} (answered calls only)")
     print("per field: " + "  ".join(

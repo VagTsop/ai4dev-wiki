@@ -44,13 +44,24 @@ def _price(response) -> float:
         return 0.0
 
 
-def _options(temperature: float | None, max_tokens: int | None) -> dict:
-    """Only send optional parameters that were actually asked for."""
+def _options(
+    temperature: float | None,
+    max_tokens: int | None,
+    response_format: dict | None = None,
+) -> dict:
+    """Only send optional parameters that were actually asked for.
+
+    Sending a parameter a model does not accept is a 400, not a warning, which
+    is why nothing is passed by default: claude-haiku-5-5 rejects any
+    temperature other than 1, and not every provider knows response_format.
+    """
     extra = {}
     if temperature is not None:
         extra["temperature"] = temperature
     if max_tokens is not None:
         extra["max_tokens"] = max_tokens
+    if response_format is not None:
+        extra["response_format"] = response_format
     return extra
 
 
@@ -59,8 +70,14 @@ async def call_model(
     model: str | None = None,
     temperature: float | None = None,
     max_tokens: int | None = None,
+    response_format: dict | None = None,
 ) -> dict:
-    """Send a full message list and return the reply with its metrics."""
+    """Send a full message list and return the reply with its metrics.
+
+    response_format is passed through to the provider. It is the difference
+    between asking for JSON and being given it, so the caller decides what the
+    model it picked can actually honour.
+    """
     model = model or settings.default_model
 
     start = time.perf_counter()
@@ -69,7 +86,7 @@ async def call_model(
             model=model,
             messages=messages,
             num_retries=2,
-            **_options(temperature, max_tokens),
+            **_options(temperature, max_tokens, response_format),
         )
     except Exception as exc:
         raise _translate(exc, model) from exc

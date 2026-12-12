@@ -18,8 +18,7 @@ from pydantic import ValidationError
 
 from core.config import PROVIDER_KEYS, settings
 from schemas.classify import QuestionCard
-from services.classify import _extract_json, classify_question
-from services.llm import LLMError
+from services.classify import _extract_json, classify_question, guarantee_level
 
 CASES = json.loads(
     (Path(__file__).parents[1] / "evaluation" / "eval_cases.json").read_text("utf8")
@@ -80,8 +79,19 @@ def test_json_is_found_however_the_model_wraps_it(raw):
 
 
 def test_a_reply_with_no_json_is_an_error_not_a_crash():
-    with pytest.raises(LLMError):
+    with pytest.raises(ValueError):
         _extract_json("I am afraid I cannot help with that.")
+
+
+def test_the_guarantee_level_is_chosen_from_the_model():
+    # Three levels, and the one in use has to be reported: a score with a
+    # schema and the same score without it are different measurements.
+    _, local = guarantee_level("ollama_chat/gemma3:4b")
+    _, cloud = guarantee_level("anthropic/claude-haiku-5-5")
+    _, unknown = guarantee_level("")
+    assert cloud == "schema"
+    assert local in {"json_mode", "schema"}
+    assert unknown == "prompt_only"
 
 
 # --- the golden set: needs a model, costs money ------------------------------

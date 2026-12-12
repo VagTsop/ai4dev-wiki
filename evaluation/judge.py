@@ -13,7 +13,6 @@ so it reports a score to read, never a pass or a fail.
 """
 import argparse
 import asyncio
-import json
 import sys
 
 from pydantic import BaseModel, Field, ValidationError
@@ -59,7 +58,7 @@ async def grade(question: str, summary: str, model: str | None) -> Verdict | Non
             [{"role": "user", "content": prompt}], model, temperature=0
         )
         return Verdict.model_validate_json(_extract_json(reply["answer"]))
-    except (LLMError, ValidationError, json.JSONDecodeError):
+    except (LLMError, ValidationError, ValueError):
         # A judge that cannot answer is a missing measurement, not a failure of
         # the thing being measured. Say so rather than scoring it zero.
         return None

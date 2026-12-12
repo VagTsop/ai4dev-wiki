@@ -61,25 +61,58 @@ topic fits, and one where a number in the text is a count of tests rather than
 a lecture number.
 
 ```
-python -m evaluation.run_eval --model ollama_chat/gemma3:4b
-python -m evaluation.run_eval --prompt v1          # what the score was before
-python -m evaluation.run_eval --repeat 3           # how unstable the model is
-pytest tests -m "not llm"                          # schema only, free, offline
+python -m evaluation.run_eval                            # the default model
+python -m evaluation.run_eval --prompt v1                # or v2, or v3 few-shot
+python -m evaluation.run_eval --level prompt_only        # drop the guarantee
+python -m evaluation.run_eval --repeat 3                 # how stable it is
+python -m evaluation.judge --limit 3                     # grade the summaries
+pytest tests -m "not llm"                                # schema only, offline
 ```
 
-Measured on `gemma3:4b` running locally, 48 field checks:
+How hard the model can be held to the schema depends on the model, so the level
+is chosen per call and reported next to the score: `schema` sends the JSON
+schema, `json_mode` only guarantees valid JSON, `prompt_only` just asks.
 
-| prompt | score | topic | intent | needs_code | lecture |
-|---|---|---|---|---|---|
-| v1 | **0%** | 0% | 0% | 0% | 0% |
-| v2 | **67%** | 50% | 67% | 67% | 83% |
+| model | prompt | guarantee | score | topic | intent | needs_code | lecture |
+|---|---|---|---|---|---|---|---|
+| gemma3:4b | v1 | prompt_only | **0%** | 0% | 0% | 0% | 0% |
+| gemma3:4b | v2 | prompt_only | **67%** | 50% | 67% | 67% | 83% |
+| gemma3:4b | v2 | json_mode | **67%** | 50% | 67% | 58% | 92% |
+| gemma3:4b | v3 few-shot | json_mode | **69%** | 58% | 67% | 67% | 83% |
+| claude-haiku-5-5 | v2 | prompt_only | **96%** | 100% | 92% | 92% | 100% |
+| claude-haiku-5-5 | v2 | schema | **96%** | 100% | 92% | 92% | 100% |
+| claude-haiku-5-5 | v3 few-shot | schema | **94%** | 92% | 92% | 92% | 100% |
+| claude-haiku-5-5 | v2 x3 | schema | **94%** | 97% | 92% | 89% | 100% |
 
-v1 scores zero, and not because the model is bad at the task. v1 asks for the
-five fields but never says what the allowed values are, so the model invents
-reasonable-sounding ones and validation refuses every single answer. The jump
-to 67% is one thing: naming the closed sets in the prompt. This is the argument
-for the golden set in one line — without it, "I improved the prompt" is a
-feeling.
+Four things were tried. Two of them did nothing, which is the part worth
+writing down.
+
+**Naming the allowed values moved everything.** v1 asks for the same five
+fields but never says what the values may be, so the model invents
+reasonable-sounding ones and validation refuses every answer: 0%. Listing the
+closed sets in the prompt is the whole difference between that and 67%.
+
+**The model moved everything else.** 67% to 96% is one change of string. It is
+also the cheap-looking change that costs money per call for ever, which is why
+it is worth knowing it was the model and not the code.
+
+**The guarantee moved nothing.** The same model, same prompt, scored 96% with
+the schema and 96% without it, missing the same two checks. That is not an
+argument against it: `claude-haiku-5-5` was not inventing values, so a schema
+had no failure to prevent. On `gemma3:4b`, which does invent them, LiteLLM
+offers only JSON mode — valid JSON, arbitrary values — and the score stayed at
+67% while the failures merely changed shape, from rejected-by-schema to
+accepted-and-wrong. A guarantee removes a kind of failure; it does not make a
+model better at the task.
+
+**Few-shot moved nothing measurable.** Three worked examples took the local
+model from 67% to 69%: one check out of 48, which is noise. On the cloud model
+they cost two points. The lecture's own warning applies to its own technique.
+
+`--repeat 3` is the reason the last row is there. A single run read 96%; three
+runs read 94%, with three of the twelve cases scoring differently between them.
+`claude-haiku-5-5` accepts only its default temperature, so this classifier
+cannot be made deterministic on it, and a single run is not a measurement.
 
 What the score does not cover: `summary` is a sentence, so equality means
 nothing. `evaluation/judge.py` grades it 1-5 against a rubric. It gave the
@@ -239,7 +272,7 @@ A few things that are easy to miss and cost real time:
 - [x] Versioned schema with Alembic, settings validated at startup
 - [x] Injected services over a repository, with per-turn cost accounting
 - [x] Structured output with closed sets, a golden set and a score
-- [ ] Prompt engineering: few-shot examples
+- [x] Prompt engineering: five-part prompts, few-shot, response_format, one retry
 - [ ] Reliability: timeouts, rate limits, spending caps
 - [ ] RAG over the course slides and repositories
 - [ ] Agent with search and code-execution tools

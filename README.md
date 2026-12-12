@@ -25,6 +25,7 @@ and reports what every call cost.
 | `GET /api/v1/models` | Available models with prices and capabilities |
 | `GET /api/v1/models/{name}` | Details for one model |
 | `POST /api/v1/tokens` | Measure text in tokens and price it before sending |
+| `POST /api/v1/classify` | Route a question into a validated card: topic, intent, whether code is needed, the lecture it names |
 
 Switching between a cloud provider and a model running on your own machine is a
 one-string change — everything else stays the same.
@@ -45,6 +46,48 @@ POST /api/v1/ask
   "seconds": 3.43
 }
 ```
+
+## Does it work?
+
+Everything above returns whatever the model said. `/classify` is the first
+endpoint that does not: it returns a `QuestionCard` whose `topic` and `intent`
+come from closed sets, whose `lecture` is an integer in 1-24 or null, and whose
+reply is rejected rather than forwarded when the model answers outside them.
+
+That is only worth having if it can be measured, so there is a golden set of 12
+questions in `evaluation/eval_cases.json` — 6 of them hard on purpose:
+greeklish, a question covering two topics, a prompt injection, a question no
+topic fits, and one where a number in the text is a count of tests rather than
+a lecture number.
+
+```
+python -m evaluation.run_eval --model ollama_chat/gemma3:4b
+python -m evaluation.run_eval --prompt v1          # what the score was before
+python -m evaluation.run_eval --repeat 3           # how unstable the model is
+pytest tests -m "not llm"                          # schema only, free, offline
+```
+
+Measured on `gemma3:4b` running locally, 48 field checks:
+
+| prompt | score | topic | intent | needs_code | lecture |
+|---|---|---|---|---|---|
+| v1 | **0%** | 0% | 0% | 0% | 0% |
+| v2 | **67%** | 50% | 67% | 67% | 83% |
+
+v1 scores zero, and not because the model is bad at the task. v1 asks for the
+five fields but never says what the allowed values are, so the model invents
+reasonable-sounding ones and validation refuses every single answer. The jump
+to 67% is one thing: naming the closed sets in the prompt. This is the argument
+for the golden set in one line — without it, "I improved the prompt" is a
+feeling.
+
+What the score does not cover: `summary` is a sentence, so equality means
+nothing. `evaluation/judge.py` grades it 1-5 against a rubric. It gave the
+first three summaries 5/5 — while every one of them was written in English for
+a question asked in Greek, which the rubric scores 1. So the judge is wrong
+here, in the direction that flatters. It is one more model, not a measurement
+you can lean on; the closed-value fields are the ones that cost nothing and
+cannot lie.
 
 ## Getting started
 
@@ -113,6 +156,10 @@ The separation is load-bearing, not decorative: nothing under `services/` or
 scheduled job or a test. That is checkable, and worth checking, because it broke
 once already — the session factory used to live in `dependencies/db.py`, which
 imports FastAPI, so anything wanting a session dragged the web framework in.
+
+`evaluation/` holds the golden set and the two scorers; `tests/` holds the
+schema tests, which need no key and run anywhere, plus the golden set as a
+pytest suite marked `llm` and skipped when no model is configured.
 
 ## Notes from building it
 
@@ -191,7 +238,8 @@ A few things that are easy to miss and cost real time:
 - [x] Conversations stored in PostgreSQL
 - [x] Versioned schema with Alembic, settings validated at startup
 - [x] Injected services over a repository, with per-turn cost accounting
-- [ ] Prompt engineering: few-shot examples, structured output
+- [x] Structured output with closed sets, a golden set and a score
+- [ ] Prompt engineering: few-shot examples
 - [ ] Reliability: timeouts, rate limits, spending caps
 - [ ] RAG over the course slides and repositories
 - [ ] Agent with search and code-execution tools

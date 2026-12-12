@@ -13,3 +13,11 @@ dependencies = [
     "python-dotenv>=1.2.4",
     "sqlalchemy>=2.1.10",
 ]
+
+# Test-only dependencies. `uv sync` installs them; a deployment does not need
+# them, which is why they are a group rather than a dependency.
+[dependency-groups]
+dev = [
+    "pytest>=8.4.2",
+    "pytest-asyncio>=1.3.0",
+]

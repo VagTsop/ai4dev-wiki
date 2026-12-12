@@ -5,6 +5,7 @@ from fastapi import FastAPI
 import exception_handlers
 from routers.ask import router as ask_router
 from routers.chat import router as chat_router
+from routers.classify import router as classify_router
 from routers.compare import router as compare_router
 from routers.health import router as health_router
 from routers.models import router as models_router
@@ -34,6 +35,7 @@ for router in (
     ask_router,
     chat_router,
     compare_router,
+    classify_router,
     models_router,
     tokens_router,
 ):
